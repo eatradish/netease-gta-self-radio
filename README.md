@@ -60,3 +60,9 @@ cargo build --release
 ```
 
 构建产物为 `target\release\NeteaseGtaSelfRadio.exe`。
+
+## 许可证
+
+本项目以 GPL-3.0 发布，详见 [LICENSE](LICENSE)。
+
+内嵌的 WinFsp 安装包来自 WinFsp 官方发布，遵循其原始许可；本项目与 WinFsp 作者无关联。
