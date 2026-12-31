@@ -48,7 +48,6 @@ const WINDOW_WIDTH: i32 = 1000;
 const WINDOW_HEIGHT: i32 = 740;
 const TIMER_ID: usize = 1;
 
-const ID_QR_LOGIN: u16 = 101;
 const ID_CLIENT_LOGIN: u16 = 102;
 const ID_REFRESH: u16 = 103;
 const ID_LOGOUT: u16 = 104;
@@ -96,7 +95,7 @@ impl UiShared {
                 payload: None,
                 message: "正在读取账号状态…".to_string(),
                 qr_url: None,
-                qr_message: "点击“扫码登录”后，用网易云音乐 App 扫码".to_string(),
+                qr_message: "正在生成二维码…".to_string(),
             }),
         }
     }
@@ -125,7 +124,7 @@ impl UiShared {
             data.user = None;
             data.payload = None;
             data.qr_url = None;
-            data.qr_message = "点击“扫码登录”后，用网易云音乐 App 扫码".to_string();
+            data.qr_message = "正在生成二维码…".to_string();
         }
         self.bump();
     }
@@ -141,7 +140,7 @@ impl UiShared {
                 data.payload = None;
                 data.message = "未登录".to_string();
                 data.qr_url = None;
-                data.qr_message = "点击“扫码登录”后，用网易云音乐 App 扫码".to_string();
+                data.qr_message = "正在生成二维码…".to_string();
             }
             self.bump();
             return;
@@ -181,7 +180,6 @@ struct UiContext {
     qr_placeholder: HWND,
     qr_status: HWND,
     tracks: HWND,
-    qr_button: HWND,
     client_button: HWND,
     refresh_button: HWND,
     logout_button: HWND,
@@ -324,16 +322,25 @@ fn spawn_state_load(
     message: &'static str,
 ) {
     shared.set_message(message);
-    runner.spawn(async move {
+    runner.clone().spawn(async move {
         match app.get_state().await {
             Ok(value) => {
                 if shared.generation.load(Ordering::SeqCst) == generation {
                     shared.apply_state_value(value);
+                    let logged_in = shared
+                        .model
+                        .lock()
+                        .map(|data| data.user.is_some())
+                        .unwrap_or(true);
+                    if !logged_in && shared.generation.load(Ordering::SeqCst) == generation {
+                        start_qr_login(app.clone(), shared.clone(), runner.clone());
+                    }
                 }
             }
             Err(err) => {
                 if shared.generation.load(Ordering::SeqCst) == generation {
                     shared.set_message(format!("读取账号状态失败: {err:#}"));
+                    start_qr_login(app.clone(), shared.clone(), runner.clone());
                 }
             }
         }
@@ -342,7 +349,7 @@ fn spawn_state_load(
 
 fn spawn_client_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, generation: u64) {
     shared.set_message("正在读取本机网易云客户端登录态…");
-    runner.spawn(async move {
+    runner.clone().spawn(async move {
         match app.login_from_client().await {
             Ok(_) => {
                 if shared.generation.load(Ordering::SeqCst) != generation {
@@ -364,6 +371,7 @@ fn spawn_client_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle,
             Err(err) => {
                 if shared.generation.load(Ordering::SeqCst) == generation {
                     shared.set_message(format!("本机客户端登录失败: {err:#}"));
+                    start_qr_login(app.clone(), shared.clone(), runner.clone());
                 }
             }
         }
@@ -372,7 +380,7 @@ fn spawn_client_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle,
 
 fn spawn_refresh(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, generation: u64) {
     shared.set_message("正在刷新歌单…");
-    runner.spawn(async move {
+    runner.clone().spawn(async move {
         let result = if app.has_session() {
             app.refresh().await
         } else {
@@ -393,16 +401,50 @@ fn spawn_refresh(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, gene
     });
 }
 
+fn start_qr_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle) {
+    let generation = shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    spawn_qr_login(app, shared, runner, generation);
+}
+
+fn schedule_qr_retry(
+    app: Arc<AppState>,
+    shared: Arc<UiShared>,
+    runner: Handle,
+    generation: u64,
+    qr_message: &'static str,
+    message: String,
+    delay: Duration,
+) {
+    if shared.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    shared.set_qr(None, qr_message);
+    shared.set_message(message);
+    runner.clone().spawn(async move {
+        tokio::time::sleep(delay).await;
+        if shared.generation.load(Ordering::SeqCst) == generation {
+            spawn_qr_login(app, shared, runner, generation);
+        }
+    });
+}
+
 fn spawn_qr_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, generation: u64) {
     shared.set_message("正在生成登录二维码…");
     shared.set_qr(None, "正在生成二维码…");
-    runner.spawn(async move {
+    runner.clone().spawn(async move {
         let start = match app.start_qr().await {
             Ok(value) => value,
             Err(err) => {
                 if shared.generation.load(Ordering::SeqCst) == generation {
-                    shared.set_qr(None, "生成二维码失败");
-                    shared.set_message(format!("生成二维码失败: {err:#}"));
+                    schedule_qr_retry(
+                        app.clone(),
+                        shared.clone(),
+                        runner.clone(),
+                        generation,
+                        "正在生成二维码…",
+                        format!("生成二维码失败，正在重试: {err:#}"),
+                        Duration::from_secs(3),
+                    );
                 }
                 return;
             }
@@ -419,8 +461,15 @@ fn spawn_qr_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, gen
             .to_string();
         if key.is_empty() || url.is_empty() {
             if shared.generation.load(Ordering::SeqCst) == generation {
-                shared.set_qr(None, "二维码生成失败");
-                shared.set_message("二维码生成失败: 接口未返回 key");
+                schedule_qr_retry(
+                    app.clone(),
+                    shared.clone(),
+                    runner.clone(),
+                    generation,
+                    "正在生成二维码…",
+                    "二维码生成失败，正在重试: 接口未返回 key".to_string(),
+                    Duration::from_secs(3),
+                );
             }
             return;
         }
@@ -441,8 +490,15 @@ fn spawn_qr_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, gen
                 Ok(value) => value,
                 Err(err) => {
                     if shared.generation.load(Ordering::SeqCst) == generation {
-                        shared.set_qr(None, "二维码检查失败");
-                        shared.set_message(format!("二维码检查失败: {err:#}"));
+                        schedule_qr_retry(
+                            app.clone(),
+                            shared.clone(),
+                            runner.clone(),
+                            generation,
+                            "正在生成二维码…",
+                            format!("二维码检查失败，正在重试: {err:#}"),
+                            Duration::from_secs(2),
+                        );
                     }
                     break;
                 }
@@ -471,8 +527,15 @@ fn spawn_qr_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, gen
                     shared.set_qr(shared_url(&shared), text);
                 }
                 800 => {
-                    shared.set_qr(None, "二维码已过期，请重新点击“扫码登录”");
-                    shared.set_message("二维码已过期");
+                    schedule_qr_retry(
+                        app.clone(),
+                        shared.clone(),
+                        runner.clone(),
+                        generation,
+                        "正在刷新二维码…",
+                        "二维码已过期，正在刷新…".to_string(),
+                        Duration::from_secs(1),
+                    );
                     break;
                 }
                 803 => {
@@ -496,11 +559,19 @@ fn spawn_qr_login(app: Arc<AppState>, shared: Arc<UiShared>, runner: Handle, gen
                 }
                 _ => {
                     let text = if message.is_empty() {
-                        format!("二维码状态异常（code={code}）")
+                        format!("二维码状态异常（code={code}），正在重试…")
                     } else {
-                        format!("{message}（code={code}）")
+                        format!("{message}（code={code}），正在重试…")
                     };
-                    shared.set_qr(shared_url(&shared), text);
+                    schedule_qr_retry(
+                        app.clone(),
+                        shared.clone(),
+                        runner.clone(),
+                        generation,
+                        "正在生成二维码…",
+                        text,
+                        Duration::from_secs(3),
+                    );
                     break;
                 }
             }
@@ -706,10 +777,12 @@ unsafe fn update_ui(context: &mut UiContext) -> Result<()> {
     if !show_qr {
         let placeholder = if logged_in {
             "已登录".to_string()
-        } else if context.qr_message.starts_with("正在生成") {
-            "正在生成二维码…".to_string()
+        } else if context.qr_message.starts_with("正在登录") {
+            "正在登录…".to_string()
+        } else if context.qr_message.contains("刷新") {
+            "正在刷新二维码…".to_string()
         } else {
-            "扫码登录\r\n或使用客户端登录".to_string()
+            "正在生成二维码…".to_string()
         };
         if placeholder != context.last_qr_placeholder {
             set_text(context.qr_placeholder, &placeholder);
@@ -718,18 +791,13 @@ unsafe fn update_ui(context: &mut UiContext) -> Result<()> {
     }
 
     if context.last_logged != Some(logged_in) {
-        set_enabled(!logged_in, context.qr_button, context.client_button);
-        set_enabled(logged_in, context.refresh_button, context.logout_button);
+        EnableWindow(context.client_button, if logged_in { 0 } else { 1 });
+        EnableWindow(context.refresh_button, if logged_in { 1 } else { 0 });
+        EnableWindow(context.logout_button, if logged_in { 1 } else { 0 });
         context.last_logged = Some(logged_in);
     }
     update_settings_ui(context);
     Ok(())
-}
-
-unsafe fn set_enabled(enabled: bool, first: HWND, second: HWND) {
-    let value = if enabled { 1 } else { 0 };
-    EnableWindow(first, value);
-    EnableWindow(second, value);
 }
 
 unsafe fn populate_tracks(list: HWND, payload: Option<&StatePayload>) {
@@ -911,12 +979,11 @@ unsafe fn set_default_font(controls: &[HWND], font: HFONT) {
 unsafe fn create_controls(hwnd: HWND) -> Result<Vec<HWND>> {
     let mut controls = Vec::new();
     let buttons = [
-        (ID_QR_LOGIN, "扫码登录", 10, 140),
-        (ID_CLIENT_LOGIN, "客户端登录", 174, 140),
-        (ID_REFRESH, "刷新歌单", 338, 140),
-        (ID_LOGOUT, "退出登录", 502, 140),
-        (ID_SETTINGS, "设置", 666, 140),
-        (ID_EXIT, "退出程序", 830, 140),
+        (ID_CLIENT_LOGIN, "客户端登录", 10, 160),
+        (ID_REFRESH, "刷新歌单", 210, 160),
+        (ID_LOGOUT, "退出登录", 410, 160),
+        (ID_SETTINGS, "设置", 610, 160),
+        (ID_EXIT, "退出程序", 810, 160),
     ];
     for (id, text, x, width) in buttons {
         let button = create_control(
@@ -961,7 +1028,7 @@ unsafe fn create_controls(hwnd: HWND) -> Result<Vec<HWND>> {
     let qr_placeholder = create_control(
         hwnd,
         "STATIC",
-        "扫码登录\r\n或使用客户端登录",
+        "正在生成二维码…",
         WS_CHILD | WS_VISIBLE | SS_CENTER as u32 | SS_CENTERIMAGE as u32,
         0,
         10,
@@ -973,7 +1040,7 @@ unsafe fn create_controls(hwnd: HWND) -> Result<Vec<HWND>> {
     let qr_status = create_control(
         hwnd,
         "STATIC",
-        "点击“扫码登录”后，用网易云音乐 App 扫码",
+        "正在生成二维码…",
         WS_CHILD | WS_VISIBLE | SS_LEFT,
         0,
         10,
@@ -1419,22 +1486,12 @@ unsafe extern "system" fn settings_wnd_proc(
 
 unsafe fn handle_command(context: &mut UiContext, id: u16) {
     match id {
-        ID_QR_LOGIN => {
-            if context.user.is_some() {
-                return;
-            }
-            let generation = context.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            let app = context.state.clone();
-            let shared = context.shared.clone();
-            let runner = context.runtime.clone();
-            spawn_qr_login(app, shared, runner, generation);
-        }
         ID_CLIENT_LOGIN => {
             if context.user.is_some() {
                 return;
             }
             let generation = context.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            context.shared.set_qr(None, "");
+            context.shared.set_qr(None, "正在登录…");
             let app = context.state.clone();
             let shared = context.shared.clone();
             let runner = context.runtime.clone();
@@ -1451,10 +1508,16 @@ unsafe fn handle_command(context: &mut UiContext, id: u16) {
             spawn_refresh(app, shared, runner, generation);
         }
         ID_LOGOUT => {
-            context.shared.generation.fetch_add(1, Ordering::SeqCst);
+            let generation = context.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
             context.state.logout();
             context.shared.clear_login();
             context.shared.set_message("已退出登录");
+            spawn_qr_login(
+                context.state.clone(),
+                context.shared.clone(),
+                context.runtime.clone(),
+                generation,
+            );
         }
         ID_SETTINGS => {
             let _ = open_settings(context);
@@ -1562,7 +1625,6 @@ pub fn run(state: Arc<AppState>, runtime: Handle, mount: String) -> Result<()> {
         let controls = create_controls(hwnd)?;
         let mut handles = std::collections::HashMap::new();
         let control_ids = [
-            ID_QR_LOGIN,
             ID_CLIENT_LOGIN,
             ID_REFRESH,
             ID_LOGOUT,
@@ -1601,7 +1663,6 @@ pub fn run(state: Arc<AppState>, runtime: Handle, mount: String) -> Result<()> {
             qr_placeholder: *handles.get(&ID_QR_PLACEHOLDER).unwrap(),
             qr_status: *handles.get(&ID_QR_STATUS).unwrap(),
             tracks: *handles.get(&ID_TRACKS).unwrap(),
-            qr_button: *handles.get(&ID_QR_LOGIN).unwrap(),
             client_button: *handles.get(&ID_CLIENT_LOGIN).unwrap(),
             refresh_button: *handles.get(&ID_REFRESH).unwrap(),
             logout_button: *handles.get(&ID_LOGOUT).unwrap(),
