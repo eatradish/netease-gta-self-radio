@@ -36,6 +36,26 @@ pub fn client_cookie_db() -> PathBuf {
     client_dir().join("Cookies")
 }
 
+/// GTA V (legacy) and GTA V Enhanced use the same layout with different
+/// Rockstar Games subfolder names. Keep both versions working.
+pub fn gta_user_music_dirs() -> Vec<PathBuf> {
+    let Some(documents) = dirs::document_dir() else {
+        return Vec::new();
+    };
+    let rockstar = documents.join("Rockstar Games");
+    ["GTA V", "GTAV Enhanced"]
+        .iter()
+        .map(|name| rockstar.join(name).join("User Music"))
+        .filter(|path| {
+            path.exists()
+                || path
+                    .parent()
+                    .map(|parent| parent.exists())
+                    .unwrap_or(false)
+        })
+        .collect()
+}
+
 /// Application data directory. `dirs` resolves the standard local app-data
 /// location; the environment override is only for the development tests.
 pub fn data_dir() -> PathBuf {

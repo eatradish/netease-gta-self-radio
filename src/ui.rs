@@ -287,28 +287,32 @@ fn source_text(track: &Track) -> String {
     "不可用".to_string()
 }
 
-fn gta_music_dir() -> Option<std::path::PathBuf> {
-    dirs::document_dir().map(|documents| {
-        documents
-            .join("Rockstar Games")
-            .join("GTAV Enhanced")
-            .join("User Music")
-    })
-}
-
 fn open_gta_music(shared: &UiShared) {
-    if let Some(path) = gta_music_dir() {
-        if path.exists() {
-            if let Err(err) = Command::new("explorer").arg(&path).spawn() {
-                shared.set_message(format!("打开目录失败: {err}"));
-            } else {
-                shared.set_message("已打开 GTA User Music 目录");
-            }
-        } else {
-            shared.set_message("未找到 GTAV Enhanced User Music 目录");
+    let dirs: Vec<_> = crate::paths::gta_user_music_dirs()
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect();
+    if dirs.is_empty() {
+        shared.set_message("未找到 GTA V / GTA V Enhanced 的 User Music 目录");
+        return;
+    }
+    let count = dirs.len();
+    let mut opened = 0;
+    for path in dirs {
+        match Command::new("explorer").arg(&path).spawn() {
+            Ok(_) => opened += 1,
+            Err(err) => eprintln!(
+                "[shortcut] could not open GTA User Music directory {}: {err}",
+                path.display()
+            ),
         }
+    }
+    if opened == 0 {
+        shared.set_message("打开 GTA 音乐目录失败");
+    } else if count > 1 {
+        shared.set_message("已打开 GTA V 和 GTA V Enhanced 音乐目录");
     } else {
-        shared.set_message("无法定位“文档”目录");
+        shared.set_message("已打开 GTA 音乐目录");
     }
 }
 

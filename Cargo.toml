@@ -2,7 +2,7 @@
 name = "netease-gta-self-radio"
 version = "0.1.0"
 edition = "2021"
-description = "NetEase GTA Self Radio for GTA V Enhanced (Rust single-executable port)"
+description = "NetEase GTA Self Radio for GTA V / GTA V Enhanced (Rust single-executable port)"
 license = "GPL-3.0-only"
 
 [[bin]]

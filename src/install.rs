@@ -111,28 +111,6 @@ fn legacy_startup_shortcut_path() -> Option<PathBuf> {
     )
 }
 
-fn gta_shortcut_path() -> Option<PathBuf> {
-    let documents = dirs::document_dir()?;
-    Some(
-        documents
-            .join("Rockstar Games")
-            .join("GTAV Enhanced")
-            .join("User Music")
-            .join(format!("{}.lnk", crate::paths::APP_DISPLAY_NAME)),
-    )
-}
-
-fn legacy_gta_shortcut_path() -> Option<PathBuf> {
-    let documents = dirs::document_dir()?;
-    Some(
-        documents
-            .join("Rockstar Games")
-            .join("GTAV Enhanced")
-            .join("User Music")
-            .join("NeteaseSelfRadio.lnk"),
-    )
-}
-
 pub fn migrate_legacy_shortcuts() {
     if let Some(old) = legacy_startup_shortcut_path() {
         if old.exists() {
@@ -183,17 +161,23 @@ pub fn handle_maintenance(args: &[String]) -> Result<bool> {
             Ok(true)
         }
         "--uninstall" => {
-            for shortcut in [
-                startup_shortcut_path(),
-                legacy_startup_shortcut_path(),
-                gta_shortcut_path(),
-                legacy_gta_shortcut_path(),
-            ]
-            .into_iter()
-            .flatten()
+            for shortcut in [startup_shortcut_path(), legacy_startup_shortcut_path()]
+                .into_iter()
+                .flatten()
             {
                 if shortcut.exists() {
                     let _ = std::fs::remove_file(&shortcut);
+                }
+            }
+            for user_music in crate::paths::gta_user_music_dirs() {
+                for name in [
+                    format!("{}.lnk", crate::paths::APP_DISPLAY_NAME),
+                    "NeteaseSelfRadio.lnk".to_string(),
+                ] {
+                    let shortcut = user_music.join(name);
+                    if shortcut.exists() {
+                        let _ = std::fs::remove_file(&shortcut);
+                    }
                 }
             }
             println!("[install] 已移除开机自启和 GTA User Music 快捷方式");
@@ -259,41 +243,43 @@ try {
 }
 
 pub fn ensure_gta_shortcut(mount: &str) {
-    let Some(documents) = dirs::document_dir() else {
-        return;
-    };
-    let user_music = documents
-        .join("Rockstar Games")
-        .join("GTAV Enhanced")
-        .join("User Music");
-    if !user_music.exists() {
-        return;
-    }
-    let shortcut = user_music.join(format!("{}.lnk", crate::paths::APP_DISPLAY_NAME));
-    let legacy = user_music.join("NeteaseSelfRadio.lnk");
-    if shortcut.exists() {
-        if legacy.exists() {
-            let _ = std::fs::remove_file(&legacy);
-        }
-        return;
-    }
     let target = if mount.ends_with(':') {
         format!("{mount}\\")
     } else {
         mount.to_string()
     };
-    let script = format!(
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Save()",
-        quote_ps(&shortcut.display().to_string()),
-        quote_ps(&target)
-    );
-    if let Err(err) = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .status()
-    {
-        eprintln!("[shortcut] could not create GTA shortcut: {err}");
-    }
-    if shortcut.exists() && legacy.exists() {
-        let _ = std::fs::remove_file(&legacy);
+    for user_music in crate::paths::gta_user_music_dirs() {
+        if let Err(err) = std::fs::create_dir_all(&user_music) {
+            eprintln!(
+                "[shortcut] could not create GTA User Music directory {}: {err}",
+                user_music.display()
+            );
+            continue;
+        }
+        let shortcut = user_music.join(format!("{}.lnk", crate::paths::APP_DISPLAY_NAME));
+        let legacy = user_music.join("NeteaseSelfRadio.lnk");
+        if shortcut.exists() {
+            if legacy.exists() {
+                let _ = std::fs::remove_file(&legacy);
+            }
+            continue;
+        }
+        let script = format!(
+            "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Save()",
+            quote_ps(&shortcut.display().to_string()),
+            quote_ps(&target)
+        );
+        if let Err(err) = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .status()
+        {
+            eprintln!(
+                "[shortcut] could not create GTA shortcut {}: {err}",
+                shortcut.display()
+            );
+        }
+        if shortcut.exists() && legacy.exists() {
+            let _ = std::fs::remove_file(&legacy);
+        }
     }
 }
